@@ -10,7 +10,7 @@ BATCH_SIZE = 64
 LEARNING_RATE = 0.1
 VALIDATION_SIZE = 10_000
 SEED = 42
-WEIGHTS_PATH = Path(__file__).resolve().parent.parent / "weights.npz"
+WEIGHTS_PATH = "data/weights.npz"
 
 
 def train(net, X_train, y_train, X_val, y_val, epochs=EPOCHS,
