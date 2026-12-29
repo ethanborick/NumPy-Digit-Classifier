@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NumPy Digit Classifier</title>
+<style>
+  :root {
+    --paper: #eef1ee;
+    --ink: #17211d;
+    --muted: #56635d;
+    --line: #c9d1cc;
+    --board: #101714;
+    --accent: #c4410c;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 40px 20px;
+    background: var(--paper);
+    color: var(--ink);
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main { max-width: 760px; margin: 0 auto; }
+  h1 { margin: 0 0 4px; font-size: 30px; line-height: 1.2; letter-spacing: -0.02em; }
+  p { margin: 0; color: var(--muted); max-width: 60ch; }
+  .layout {
+    display: grid;
+    grid-template-columns: minmax(0, 360px) minmax(0, 1fr);
+    gap: 40px;
+    margin: 28px 0;
+  }
+  #pad {
+    display: block;
+    width: 100%;
+    aspect-ratio: 1;
+    background: var(--board);
+    border-radius: 8px;
+    cursor: crosshair;
+    touch-action: none;  /* draw instead of scrolling on phones */
+  }
+  .buttons { display: flex; gap: 10px; margin-top: 12px; }
+  button {
+    flex: 1;
+    min-height: 44px;
+    border: 1px solid var(--ink);
+    border-radius: 8px;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    cursor: pointer;
+  }
+  button:hover:not(:disabled) { background: var(--ink); color: var(--paper); }
+  button:disabled { border-color: var(--line); color: var(--muted); cursor: default; }
+  button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .result { display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 20px; }
+  .label { font-size: 14px; color: var(--muted); }
+  #digit { font-size: 96px; font-weight: 700; line-height: 1; min-height: 96px; }
+  #seen {
+    display: block;
+    width: 112px;
+    height: 112px;
+    margin-top: 4px;
+    background: var(--board);
+    border-radius: 4px;
+    image-rendering: pixelated;
+  }
+  .row {
+    display: grid;
+    grid-template-columns: 16px 1fr 52px;
+    align-items: center;
+    gap: 10px;
+    height: 24px;
+    font-variant-numeric: tabular-nums;
+  }
+  .track { height: 10px; border-radius: 5px; background: var(--line); overflow: hidden; }
+  .fill { height: 100%; width: 0; background: var(--muted); }
+  .row.top { font-weight: 700; }
+  .row.top .fill { background: var(--accent); }
+  .percent { text-align: right; font-size: 14px; }
+  #error { margin-top: 20px; color: var(--accent); font-weight: 600; }
+  @media (max-width: 640px) {
+    body { padding: 24px 16px; }
+    .layout { grid-template-columns: 1fr; gap: 24px; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>NumPy Digit Classifier</h1>
+  <p>Draw one digit from 0 to 9. A neural network written from scratch in NumPy will guess what it is.</p>
+  <p id="error" role="alert" hidden>No trained weights found. Run “python src/export_weights.py”, then reload this page.</p>
+
+  <div class="layout">
+    <div>
+      <canvas id="pad" width="560" height="560" aria-label="Drawing area for one digit"></canvas>
+      <div class="buttons">
+        <button id="undo" disabled>Undo</button>
+        <button id="clear" disabled>Clear</button>
+      </div>
+    </div>
+    <div>
+      <div class="result">
+        <div>
+          <div class="label">Prediction</div>
+          <div id="digit" aria-live="polite"></div>
+        </div>
+        <div>
+          <div class="label">Network input</div>
+          <canvas id="seen" width="28" height="28" aria-label="The 28 by 28 image given to the network"></canvas>
+        </div>
+      </div>
+      <div id="bars"></div>
+    </div>
+  </div>
+
+  <p>The network has 784 inputs, one hidden layer of <span id="hidden-size">128</span> ReLU units, and 10 softmax outputs. It was trained on MNIST handwritten digit data.</p>
+</main>
+
+<script src="weights.js"></script>
+<script>
+
+function decodeArray({ shape, data }) {
+  const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+  return { shape, values: new Float32Array(bytes.buffer) };
+}
+
+function linear(input, W, b) {
+  const [rows, cols] = W.shape;
+  const output = Array.from(b.values);
+  for (let i = 0; i < rows; i++) {
+    if (input[i] === 0) continue;
+    for (let j = 0; j < cols; j++) output[j] += input[i] * W.values[i * cols + j];
+  }
+  return output;
+}
+
+function softmax(z) {
+  const max = Math.max(...z);
+  const exp = z.map((v) => Math.exp(v - max));
+  const sum = exp.reduce((a, b) => a + b, 0);
+  return exp.map((v) => v / sum);
+}
+
+function forward(pixels) {
+  const a1 = linear(pixels, net.W1, net.b1).map((v) => Math.max(0, v));
+  return softmax(linear(a1, net.W2, net.b2));
+}
+
+
+const SIZE = 28;
+const BOX = 20;
+const PEN = 2.4;
+const DETAIL = 10;
+
+const scratch = document.createElement("canvas");
+scratch.width = scratch.height = SIZE * DETAIL;
+const scratchCtx = scratch.getContext("2d", { willReadFrequently: true });
+
+function drawStrokes(ctx, strokes, lineWidth, toX, toY) {
+  ctx.strokeStyle = "#fff";
+  ctx.lineWidth = lineWidth;
+  ctx.lineCap = ctx.lineJoin = "round";
+  for (const stroke of strokes) {
+    ctx.beginPath();
+    ctx.moveTo(toX(stroke[0].x), toY(stroke[0].y));
+    for (const p of stroke) ctx.lineTo(toX(p.x), toY(p.y));
+    ctx.stroke();
+  }
+}
+
+function rasterize(strokes, scale, cx, cy) {
+  const full = SIZE * DETAIL;
+  scratchCtx.clearRect(0, 0, full, full);
+  drawStrokes(scratchCtx, strokes, PEN * DETAIL,
+    (x) => ((x - cx) * scale + SIZE / 2) * DETAIL,
+    (y) => ((y - cy) * scale + SIZE / 2) * DETAIL);
+
+  const rgba = scratchCtx.getImageData(0, 0, full, full).data;
+  const pixels = new Array(SIZE * SIZE).fill(0);
+  for (let y = 0; y < full; y++) {
+    for (let x = 0; x < full; x++) {
+      const target = Math.floor(y / DETAIL) * SIZE + Math.floor(x / DETAIL);
+      pixels[target] += rgba[(y * full + x) * 4 + 3] / 255 / (DETAIL * DETAIL);
+    }
+  }
+  return pixels;
+}
+
+function toMnist(strokes) {
+  const xs = strokes.flat().map((p) => p.x);
+  const ys = strokes.flat().map((p) => p.y);
+  const minX = Math.min(...xs), maxX = Math.max(...xs);
+  const minY = Math.min(...ys), maxY = Math.max(...ys);
+
+  const longest = Math.max(maxX - minX, maxY - minY, 40);
+  const scale = (BOX - PEN) / longest;
+  const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+
+  const first = rasterize(strokes, scale, cx, cy);
+  let mass = 0, sumX = 0, sumY = 0;
+  first.forEach((v, i) => {
+    mass += v;
+    sumX += v * ((i % SIZE) + 0.5);
+    sumY += v * (Math.floor(i / SIZE) + 0.5);
+  });
+  return rasterize(strokes, scale,
+    cx + (sumX / mass - SIZE / 2) / scale,
+    cy + (sumY / mass - SIZE / 2) / scale);
+}
+
+
+const $ = (id) => document.getElementById(id);
+const pad = $("pad");
+const padCtx = pad.getContext("2d");
+const seenCtx = $("seen").getContext("2d");
+let strokes = [];
+let current = null;
+
+const rows = Array.from({ length: 10 }, (_, digit) => {
+  const row = document.createElement("div");
+  row.className = "row";
+  row.innerHTML = `<span>${digit}</span><div class="track"><div class="fill"></div></div><span class="percent"></span>`;
+  $("bars").append(row);
+  return row;
+});
+
+let net = null;
+if (typeof WEIGHTS === "undefined") {
+  $("error").hidden = false;
+} else {
+  net = Object.fromEntries(Object.entries(WEIGHTS).map(([k, v]) => [k, decodeArray(v)]));
+  $("hidden-size").textContent = net.W1.shape[1];
+}
+
+function update() {
+  padCtx.clearRect(0, 0, pad.width, pad.height);
+  drawStrokes(padCtx, strokes, 40, (x) => x, (y) => y);
+  $("undo").disabled = $("clear").disabled = strokes.length === 0;
+
+  const pixels = strokes.length ? toMnist(strokes) : new Array(SIZE * SIZE).fill(0);
+  const image = seenCtx.createImageData(SIZE, SIZE);
+  pixels.forEach((v, i) => image.data.set([255, 255, 255, v * 255], i * 4));
+  seenCtx.putImageData(image, 0, 0);
+
+  const probs = strokes.length && net ? forward(pixels) : null;
+  const best = probs ? probs.indexOf(Math.max(...probs)) : -1;
+  const guess = probs ? String(best) : "";
+  if ($("digit").textContent !== guess) $("digit").textContent = guess;
+  rows.forEach((row, digit) => {
+    const percent = probs ? probs[digit] * 100 : 0;
+    row.classList.toggle("top", digit === best);
+    row.querySelector(".fill").style.width = `${percent}%`;
+    row.querySelector(".percent").textContent = probs ? `${percent.toFixed(1)}%` : "";
+  });
+}
+
+function position(event) {
+  const rect = pad.getBoundingClientRect();
+  return {
+    x: ((event.clientX - rect.left) / rect.width) * pad.width,
+    y: ((event.clientY - rect.top) / rect.height) * pad.height,
+  };
+}
+
+pad.addEventListener("pointerdown", (event) => {
+  if (current || event.button !== 0) return;
+  pad.setPointerCapture(event.pointerId);
+  current = { id: event.pointerId, points: [position(event)] };
+  strokes.push(current.points);
+  update();
+});
+pad.addEventListener("pointermove", (event) => {
+  if (!current || event.pointerId !== current.id) return;
+  current.points.push(position(event));
+  update();
+});
+for (const type of ["pointerup", "pointercancel"]) {
+  pad.addEventListener(type, (event) => {
+    if (current && event.pointerId === current.id) current = null;
+  });
+}
+
+$("undo").addEventListener("click", () => { strokes.pop(); update(); });
+$("clear").addEventListener("click", () => { strokes = []; update(); });
+update();
+</script>
+</body>
+</html>
