@@ -2,7 +2,7 @@
 
 A neural network built from scratch in NumPy that classifies handwritten digits, with no PyTorch, TensorFlow, or scikit-learn. It reaches **97.43% test accuracy** on MNIST.
 
-**[Try the live demo](https://ethanborick.github.io/numpy-digit-classifier/demo)**: draw a digit and watch it guess.
+**[Try the live demo](https://ethanborick.github.io/numpy-digit-classifier/demo/)**: draw a digit and watch it guess.
 
 ## How it works
 
