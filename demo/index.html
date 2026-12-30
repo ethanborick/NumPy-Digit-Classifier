@@ -78,6 +78,19 @@
   .row.top { font-weight: 700; }
   .row.top .fill { background: var(--accent); }
   .percent { text-align: right; font-size: 14px; }
+  .network { margin: 0 0 28px; }
+  .network h2 { margin: 0 0 4px; font-size: 20px; line-height: 1.3; }
+  #network {
+    display: block;
+    width: 100%;
+    margin: 16px 0 12px;
+    background: var(--board);
+    border-radius: 8px;
+  }
+  .network p { font-size: 14px; }
+  .key { font-weight: 600; }
+  .key.positive { color: #a33a0e; }
+  .key.negative { color: #1f5f8f; }
   #error { margin-top: 20px; color: var(--accent); font-weight: 600; }
   @media (max-width: 640px) {
     body { padding: 24px 16px; }
@@ -114,6 +127,13 @@
     </div>
   </div>
 
+  <section class="network">
+    <h2>Inside the network</h2>
+    <p>Watch the neurons light up as you draw. Brighter means more active.</p>
+    <canvas id="network" role="img" aria-label="Diagram of the input pixels, hidden neurons, and output digits lighting up as you draw"></canvas>
+    <p>Lines show the strongest signals: <span class="key positive">orange</span> pushes a neuron up, <span class="key negative">blue</span> pushes it down.</p>
+  </section>
+
   <p>The network has 784 inputs, one hidden layer of <span id="hidden-size">128</span> ReLU units, and 10 softmax outputs. It was trained on MNIST handwritten digit data.</p>
 </main>
 
@@ -144,7 +164,7 @@ function softmax(z) {
 
 function forward(pixels) {
   const a1 = linear(pixels, net.W1, net.b1).map((v) => Math.max(0, v));
-  return softmax(linear(a1, net.W2, net.b2));
+  return { hidden: a1, probs: softmax(linear(a1, net.W2, net.b2)) };
 }
 
 
@@ -233,6 +253,139 @@ if (typeof WEIGHTS === "undefined") {
   $("hidden-size").textContent = net.W1.shape[1];
 }
 
+// ---------- Network diagram ----------
+
+const diagram = $("network");
+const diagramCtx = diagram.getContext("2d");
+const HIDDEN_COLUMNS = 8;
+const TOP_NEURONS = 16;      // only the most active hidden neurons get lines
+const PIXELS_PER_NEURON = 5;
+
+// Positions of every pixel and neuron for a diagram of this width.
+function diagramLayout(width) {
+  const hiddenCount = net ? net.W1.shape[1] : 128;
+  const hiddenRows = Math.ceil(hiddenCount / HIDDEN_COLUMNS);
+  const height = Math.max(300, width * 0.5);
+  const top = 40, bottom = height - 20;
+  const middle = (top + bottom) / 2;
+
+  const cell = (width * 0.28) / SIZE;
+  const left = width * 0.04;
+  const pixelAt = (i) => ({
+    x: left + (i % SIZE + 0.5) * cell,
+    y: middle + (Math.floor(i / SIZE) + 0.5 - SIZE / 2) * cell,
+  });
+
+  const gap = Math.min((width * 0.24) / HIDDEN_COLUMNS, (bottom - top) / hiddenRows);
+  const hiddenX = width * 0.6;
+  const hiddenAt = (j) => ({
+    x: hiddenX + (j % HIDDEN_COLUMNS - (HIDDEN_COLUMNS - 1) / 2) * gap,
+    y: middle + (Math.floor(j / HIDDEN_COLUMNS) - (hiddenRows - 1) / 2) * gap,
+  });
+
+  const step = (bottom - top) / 10;
+  const outputX = width * 0.92;
+  const outputAt = (k) => ({ x: outputX, y: top + (k + 0.5) * step });
+
+  return {
+    height, cell, hiddenCount, pixelAt, hiddenAt, outputAt, hiddenX, outputX,
+    inputX: left + (cell * SIZE) / 2,
+    hiddenRadius: gap * 0.34,
+    outputRadius: Math.min(step * 0.4, 15),
+  };
+}
+
+function drawLines(ctx, lines) {
+  const strongest = Math.max(...lines.map((l) => Math.abs(l.signal)), 1e-9);
+  for (const { from, to, signal } of lines) {
+    const strength = Math.abs(signal) / strongest;
+    ctx.strokeStyle = signal > 0
+      ? `rgba(255, 138, 76, ${strength * 0.8})`
+      : `rgba(98, 176, 235, ${strength * 0.8})`;
+    ctx.lineWidth = 0.5 + strength * 1.5;
+    ctx.beginPath();
+    ctx.moveTo(from.x, from.y);
+    ctx.lineTo(to.x, to.y);
+    ctx.stroke();
+  }
+}
+
+// level goes from 0 (off) to 1 (fully lit)
+function drawNeuron(ctx, { x, y }, radius, level) {
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, Math.PI * 2);
+  ctx.fillStyle = "#26322d";
+  ctx.fill();
+  if (level < 0.01) return;
+  ctx.save();
+  ctx.globalAlpha = level;
+  ctx.shadowColor = "#ff8a4c";
+  ctx.shadowBlur = radius * 3 * level * devicePixelRatio;
+  ctx.fillStyle = "#ffb482";
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawNetwork(pixels, result) {
+  const width = diagram.clientWidth;
+  const at = diagramLayout(width);
+  diagram.width = Math.round(width * devicePixelRatio);
+  diagram.height = Math.round(at.height * devicePixelRatio);
+  diagram.style.height = `${at.height}px`;
+  const ctx = diagramCtx;
+  ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+
+  const hidden = result ? result.hidden : new Array(at.hiddenCount).fill(0);
+  const probs = result ? result.probs : new Array(10).fill(0);
+
+  ctx.fillStyle = "#1a2420";
+  const corner = at.pixelAt(0);
+  ctx.fillRect(corner.x - at.cell / 2, corner.y - at.cell / 2, at.cell * SIZE, at.cell * SIZE);
+  pixels.forEach((v, i) => {
+    if (v === 0) return;
+    const { x, y } = at.pixelAt(i);
+    ctx.fillStyle = `rgba(255, 255, 255, ${v})`;
+    ctx.fillRect(x - at.cell / 2, y - at.cell / 2, at.cell, at.cell);
+  });
+
+  if (result) {
+    const active = hidden.map((_, j) => j)
+      .filter((j) => hidden[j] > 0)
+      .sort((a, b) => hidden[b] - hidden[a])
+      .slice(0, TOP_NEURONS);
+    const { W1, W2 } = net;
+
+    // The signal on a connection is the value sent times the weight.
+    const inputLines = active.flatMap((j) => pixels
+      .map((v, i) => ({ from: at.pixelAt(i), to: at.hiddenAt(j), signal: v * W1.values[i * W1.shape[1] + j] }))
+      .sort((a, b) => Math.abs(b.signal) - Math.abs(a.signal))
+      .slice(0, PIXELS_PER_NEURON));
+    const outputLines = active.flatMap((j) => probs
+      .map((_, k) => ({ from: at.hiddenAt(j), to: at.outputAt(k), signal: hidden[j] * W2.values[j * 10 + k] })));
+    drawLines(ctx, inputLines);
+    drawLines(ctx, outputLines);
+  }
+
+  const mostActive = Math.max(...hidden, 1e-9);
+  hidden.forEach((a, j) => drawNeuron(ctx, at.hiddenAt(j), at.hiddenRadius, a / mostActive));
+
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  probs.forEach((p, k) => {
+    const spot = at.outputAt(k);
+    drawNeuron(ctx, spot, at.outputRadius, p);
+    ctx.font = `600 ${at.outputRadius * 1.1}px system-ui, sans-serif`;
+    ctx.fillStyle = p > 0.5 ? "#17211d" : "#dfe6e2";
+    ctx.fillText(k, spot.x, spot.y + 1);
+  });
+
+  ctx.font = "13px system-ui, sans-serif";
+  ctx.fillStyle = "#a9b6b0";
+  ctx.fillText("Input", at.inputX, 20);
+  ctx.fillText("Hidden", at.hiddenX, 20);
+  ctx.fillText("Output", at.outputX, 20);
+}
+
 function update() {
   padCtx.clearRect(0, 0, pad.width, pad.height);
   drawStrokes(padCtx, strokes, 40, (x) => x, (y) => y);
@@ -243,7 +396,9 @@ function update() {
   pixels.forEach((v, i) => image.data.set([255, 255, 255, v * 255], i * 4));
   seenCtx.putImageData(image, 0, 0);
 
-  const probs = strokes.length && net ? forward(pixels) : null;
+  const result = strokes.length && net ? forward(pixels) : null;
+  const probs = result && result.probs;
+  drawNetwork(pixels, result);
   const best = probs ? probs.indexOf(Math.max(...probs)) : -1;
   const guess = probs ? String(best) : "";
   if ($("digit").textContent !== guess) $("digit").textContent = guess;
@@ -281,6 +436,7 @@ for (const type of ["pointerup", "pointercancel"]) {
   });
 }
 
+window.addEventListener("resize", update);
 $("undo").addEventListener("click", () => { strokes.pop(); update(); });
 $("clear").addEventListener("click", () => { strokes = []; update(); });
 update();
